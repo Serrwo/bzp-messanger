@@ -72,7 +72,7 @@ class WebSocketClient {
 
     connect() {
         try {
-            const socket = new SockJS('http://localhost:8080/ws');
+            const socket = new SockJS('https://wowo0kckgkwwscwwggcc4ogo.wrss-wita.pl/ws');
             this.stompClient = Stomp.over(socket);
             this.stompClient.debug = null;
 
@@ -183,7 +183,7 @@ class WebSocketClient {
         return `💬 User ${otherUserId}`;
     }
 
-    // NEW: Process all messages and group them by conversation
+    // Process all messages and group them by conversation
     processAllMessages(allMessages) {
         // Clear existing conversations but keep broadcast
         const broadcastMessages = this.conversations.get('broadcast')?.messages || [];
@@ -508,7 +508,6 @@ class WebSocketClient {
     }
 
     updatePublicKeysList() {
-        // This is now used for conversations, but keep the public keys display
         if (this.publicKeys.size > 0) {
             let keysElement = this.publicKeysList.querySelector('.public-keys-container');
             if (!keysElement) {
@@ -599,7 +598,7 @@ function sendBroadcast() {
     client.sendBroadcast();
 }
 
-// NEW: Global function to refresh all messages
+// Global function to refresh all messages
 function refreshAllMessages() {
     client.requestAllMessages();
 }
