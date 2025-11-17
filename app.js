@@ -4,16 +4,14 @@ class WebSocketClient {
         this.isConnected = false;
         this.userId = null;
         this.login = null;
+        this.keyPair = null;
         this.publicKeys = new Map();
-
-        // Store messages by conversation key: "senderId-receiverId" or "broadcast"
         this.conversations = new Map();
         this.activeConversation = null;
 
         this.initializeElements();
         this.setupEventListeners();
 
-        // Always initialize broadcast conversation
         this.conversations.set('broadcast', {
             type: 'broadcast',
             messages: [],
@@ -22,24 +20,20 @@ class WebSocketClient {
     }
 
     initializeElements() {
-        // Connection elements
         this.statusElement = document.getElementById('status');
         this.connectBtn = document.getElementById('connectBtn');
         this.disconnectBtn = document.getElementById('disconnectBtn');
         this.connectionSection = document.getElementById('connectionSection');
 
-        // Login elements
         this.loginSection = document.getElementById('loginSection');
         this.loginInput = document.getElementById('loginInput');
         this.loginBtn = document.getElementById('loginBtn');
 
-        // User info elements
         this.userInfoSection = document.getElementById('userInfoSection');
         this.userLoginElement = document.getElementById('userLogin');
         this.userIdElement = document.getElementById('userId');
         this.userPublicKeyElement = document.getElementById('userPublicKey');
 
-        // Message elements
         this.messageSection = document.getElementById('messageSection');
         this.receiverInput = document.getElementById('receiverInput');
         this.publicKeyBtn = document.getElementById('publicKeyBtn');
@@ -47,15 +41,12 @@ class WebSocketClient {
         this.sendBtn = document.getElementById('sendBtn');
         this.broadcastBtn = document.getElementById('broadcastBtn');
 
-        // Public keys elements
         this.publicKeysSection = document.getElementById('publicKeysSection');
         this.publicKeysList = document.getElementById('publicKeysList');
 
-        // Messages elements
         this.messageCountElement = document.getElementById('messageCount');
         this.messagesContainer = document.getElementById('messagesContainer');
 
-        // Error elements
         this.errorSection = document.getElementById('errorSection');
         this.errorMessage = document.getElementById('errorMessage');
     }
@@ -70,9 +61,95 @@ class WebSocketClient {
         });
     }
 
+    async generateKeyPair() {
+        try {
+            this.keyPair = await window.crypto.subtle.generateKey(
+                {
+                    name: "RSA-OAEP",
+                    modulusLength: 2048,
+                    publicExponent: new Uint8Array([1, 0, 1]),
+                    hash: "SHA-256",
+                },
+                true,
+                ["encrypt", "decrypt"]
+            );
+
+            const publicKeyBuffer = await window.crypto.subtle.exportKey("spki", this.keyPair.publicKey);
+            const publicKeyBase64 = this.arrayBufferToBase64(publicKeyBuffer);
+
+            return publicKeyBase64;
+        } catch (error) {
+            throw new Error('Failed to generate key pair: ' + error.message);
+        }
+    }
+
+    async encryptMessage(message, publicKeyBase64) {
+        try {
+            const publicKeyBuffer = this.base64ToArrayBuffer(publicKeyBase64);
+            const publicKey = await window.crypto.subtle.importKey(
+                "spki",
+                publicKeyBuffer,
+                {
+                    name: "RSA-OAEP",
+                    hash: "SHA-256",
+                },
+                true,
+                ["encrypt"]
+            );
+
+            const encodedMessage = new TextEncoder().encode(message);
+            const encryptedBuffer = await window.crypto.subtle.encrypt(
+                {
+                    name: "RSA-OAEP",
+                },
+                publicKey,
+                encodedMessage
+            );
+
+            return this.arrayBufferToBase64(encryptedBuffer);
+        } catch (error) {
+            throw new Error('Encryption failed: ' + error.message);
+        }
+    }
+
+    async decryptMessage(encryptedMessageBase64) {
+        try {
+            const encryptedBuffer = this.base64ToArrayBuffer(encryptedMessageBase64);
+            const decryptedBuffer = await window.crypto.subtle.decrypt(
+                {
+                    name: "RSA-OAEP",
+                },
+                this.keyPair.privateKey,
+                encryptedBuffer
+            );
+
+            return new TextDecoder().decode(decryptedBuffer);
+        } catch (error) {
+            throw new Error('Decryption failed: ' + error.message);
+        }
+    }
+
+    arrayBufferToBase64(buffer) {
+        const bytes = new Uint8Array(buffer);
+        let binary = '';
+        for (let i = 0; i < bytes.byteLength; i++) {
+            binary += String.fromCharCode(bytes[i]);
+        }
+        return btoa(binary);
+    }
+
+    base64ToArrayBuffer(base64) {
+        const binaryString = atob(base64);
+        const bytes = new Uint8Array(binaryString.length);
+        for (let i = 0; i < binaryString.length; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+        }
+        return bytes.buffer;
+    }
+
     connect() {
         try {
-            const socket = new SockJS('https://wowo0kckgkwwscwwggcc4ogo.wrss-wita.pl/ws');
+            const socket = new SockJS('https://wowo0kckgkwwscwwggcc4ogo.wrss-wita.pl');
             this.stompClient = Stomp.over(socket);
             this.stompClient.debug = null;
 
@@ -81,24 +158,17 @@ class WebSocketClient {
                     this.isConnected = true;
                     this.updateConnectionStatus();
                     this.hideError();
-                    console.log('Connected: ' + frame);
-
-                    // Subscribe to broadcast messages
-                    this.stompClient.subscribe('/topic/all', (message) => {
-                        const history = JSON.parse(message.body);
-                        this.updateConversationMessages('broadcast', history.messages);
-                    });
+                    console.log('Connected');
                 },
                 (error) => {
                     this.isConnected = false;
                     this.updateConnectionStatus();
                     this.showError('Connection failed: ' + error);
-                    console.error('STOMP error:', error);
                 }
             );
 
         } catch (error) {
-            this.showError('Failed to create connection: ' + error);
+            this.showError('Failed to connect: ' + error);
         }
     }
 
@@ -112,12 +182,13 @@ class WebSocketClient {
         this.isConnected = false;
         this.userId = null;
         this.login = null;
+        this.keyPair = null;
         this.updateConnectionStatus();
         this.hideAllSections();
         this.showLoginSection();
     }
 
-    handleLogin() {
+    async handleLogin() {
         if (!this.isConnected || !this.stompClient) {
             this.showError('Please connect first!');
             return;
@@ -129,79 +200,102 @@ class WebSocketClient {
             return;
         }
 
-        this.login = login;
+        try {
+            this.showInfo('Generating RSA key pair...');
+            const publicKey = await this.generateKeyPair();
 
-        // Subscribe to login response
-        this.stompClient.subscribe(`/topic/login/${login}`, (message) => {
-            const response = JSON.parse(message.body);
-            this.handleLoginResponse(response);
-        });
+            this.login = login;
 
-        // Send login request
-        this.stompClient.send('/app/login', {}, JSON.stringify({ login: login }));
+            this.stompClient.subscribe(`/topic/register/${login}`, (message) => {
+                const response = JSON.parse(message.body);
+                this.handleRegisterResponse(response, publicKey);
+            });
+
+            this.stompClient.subscribe('/topic/all', (message) => {
+                const history = JSON.parse(message.body);
+                this.updateConversationMessages('broadcast', history.messages);
+            });
+
+            this.stompClient.send('/app/register', {}, JSON.stringify({
+                login: login,
+                publicKey: publicKey
+            }));
+
+        } catch (error) {
+            this.showError('Login failed: ' + error.message);
+        }
     }
 
-    handleLoginResponse(response) {
+    handleRegisterResponse(response, publicKey) {
         this.userId = response.userId;
-        this.publicKeys.set(response.userId, response.publicKey);
+        this.publicKeys.set(this.userId, publicKey);
 
         this.updateUserInfo();
         this.showUserInfoSection();
         this.showMessageSection();
         this.updatePublicKeysList();
 
-        // Subscribe to personal messages - this will receive ALL user messages on login
-        this.stompClient.subscribe(`/topic/user/${this.userId}`, (message) => {
+        this.stompClient.subscribe(`/topic/user/${this.userId}`, async (message) => {
             const history = JSON.parse(message.body);
-            console.log('Received message history:', history.messages.length, 'messages');
-            this.processAllMessages(history.messages);
+            const decryptedMessages = await this.decryptMessages(history.messages);
+            this.processAllMessages(decryptedMessages);
         });
 
-        console.log('Logged in with userId:', this.userId);
-
-        // Show broadcast conversation by default
         this.showConversation('broadcast');
+        this.showSuccess('Logged in successfully! Key pair generated.');
+    }
+
+    async decryptMessages(messages) {
+        const decryptedMessages = [];
+
+        for (const message of messages) {
+            try {
+                if (message.receiverId !== null && message.content.length > 100) {
+                    const decryptedContent = await this.decryptMessage(message.content);
+                    decryptedMessages.push({
+                        ...message,
+                        content: decryptedContent
+                    });
+                } else {
+                    decryptedMessages.push(message);
+                }
+            } catch (error) {
+                decryptedMessages.push({
+                    ...message,
+                    content: '🔒 [Encrypted message - decryption failed]'
+                });
+            }
+        }
+
+        return decryptedMessages;
     }
 
     getConversationKey(senderId, receiverId) {
-        if (receiverId === null) {
-            return 'broadcast';
-        }
-
-        // Always create the key in a consistent order
-        const participants = [senderId, receiverId || this.userId].sort((a, b) => a - b);
+        if (receiverId === null) return 'broadcast';
+        const participants = [senderId, receiverId].sort((a, b) => a - b);
         return `${participants[0]}-${participants[1]}`;
     }
 
     getConversationDisplayName(conversationKey) {
-        if (conversationKey === 'broadcast') {
-            return '📢 Broadcast';
-        }
-
+        if (conversationKey === 'broadcast') return '📢 Broadcast';
         const [user1, user2] = conversationKey.split('-').map(Number);
         const otherUserId = user1 === this.userId ? user2 : user1;
         return `💬 User ${otherUserId}`;
     }
 
-    // Process all messages and group them by conversation
-    processAllMessages(allMessages) {
-        // Clear existing conversations but keep broadcast
+    async processAllMessages(allMessages) {
         const broadcastMessages = this.conversations.get('broadcast')?.messages || [];
         this.conversations.clear();
 
-        // Reinitialize broadcast conversation with existing messages
         this.conversations.set('broadcast', {
             type: 'broadcast',
             messages: [...broadcastMessages],
             displayName: '📢 Broadcast'
         });
 
-        // Group messages by conversation
         allMessages.forEach(message => {
             if (message.receiverId === null) {
-                // Broadcast message
                 const broadcastConv = this.conversations.get('broadcast');
-                // Avoid duplicates
                 if (!broadcastConv.messages.some(m =>
                     m.senderId === message.senderId &&
                     m.content === message.content &&
@@ -209,9 +303,7 @@ class WebSocketClient {
                     broadcastConv.messages.push(message);
                 }
             } else {
-                // Direct message
                 const conversationKey = this.getConversationKey(message.senderId, message.receiverId);
-
                 if (!this.conversations.has(conversationKey)) {
                     this.conversations.set(conversationKey, {
                         type: 'private',
@@ -219,9 +311,7 @@ class WebSocketClient {
                         displayName: this.getConversationDisplayName(conversationKey)
                     });
                 }
-
                 const conversation = this.conversations.get(conversationKey);
-                // Avoid duplicates
                 if (!conversation.messages.some(m =>
                     m.senderId === message.senderId &&
                     m.receiverId === message.receiverId &&
@@ -232,22 +322,17 @@ class WebSocketClient {
             }
         });
 
-        // Sort messages in each conversation by timestamp
-        this.conversations.forEach((conversation, key) => {
+        this.conversations.forEach((conversation) => {
             conversation.messages.sort((a, b) => a.timestamp - b.timestamp);
         });
 
-        // Update UI
         this.updateConversationList();
 
-        // Refresh current conversation display
         if (this.activeConversation) {
             this.displayConversation(this.activeConversation);
         } else {
             this.showConversation('broadcast');
         }
-
-        console.log(`Processed ${allMessages.length} messages into ${this.conversations.size} conversations`);
     }
 
     updateConversationMessages(conversationKey, newMessages) {
@@ -259,11 +344,9 @@ class WebSocketClient {
             });
         } else {
             const conversation = this.conversations.get(conversationKey);
-            // Replace all messages with the new ones (server has the complete history)
             conversation.messages = [...newMessages];
         }
 
-        // If this is the active conversation, update the display
         if (this.activeConversation === conversationKey) {
             this.displayConversation(conversationKey);
         }
@@ -281,25 +364,22 @@ class WebSocketClient {
         this.messagesContainer.innerHTML = '';
 
         if (conversation.messages.length === 0) {
-            this.messagesContainer.innerHTML = `
-                <div style="text-align: center; color: #999; padding: 20px;">
-                    No messages in this conversation
-                </div>
-            `;
+            this.messagesContainer.innerHTML = '<div style="text-align: center; color: #999; padding: 20px;">No messages</div>';
             return;
         }
 
-        conversation.messages.forEach((msg, index) => {
+        conversation.messages.forEach((msg) => {
             const messageElement = document.createElement('div');
             messageElement.className = `message ${msg.senderId === this.userId ? 'my-message' : 'other-message'}`;
 
             const direction = msg.receiverId ? `→ To: ${msg.receiverId}` : '→ Broadcast';
             const time = new Date(msg.timestamp).toLocaleTimeString();
+            const encryptedIcon = msg.receiverId && msg.senderId !== this.userId ? ' 🔒' : '';
 
             messageElement.innerHTML = `
                 <div class="message-header">
                     From: ${msg.senderId} ${msg.senderId === this.userId ? '(You)' : ''} ${direction}
-                    <span style="float: right;">${time}</span>
+                    <span style="float: right;">${time}${encryptedIcon}</span>
                 </div>
                 <div>${msg.content}</div>
             `;
@@ -307,12 +387,10 @@ class WebSocketClient {
             this.messagesContainer.appendChild(messageElement);
         });
 
-        // Scroll to bottom
         this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
     }
 
     updateConversationList() {
-        // Update the public keys section to show conversations instead
         if (this.conversations.size === 0) {
             this.publicKeysSection.style.display = 'none';
             return;
@@ -325,36 +403,20 @@ class WebSocketClient {
             const conversationElement = document.createElement('div');
             conversationElement.className = `conversation-item ${key === this.activeConversation ? 'active' : ''}`;
             conversationElement.style.cssText = `
-                padding: 8px;
-                margin: 5px 0;
-                border: 1px solid #ddd;
-                border-radius: 4px;
-                cursor: pointer;
-                background: ${key === this.activeConversation ? '#e6f7ff' : 'white'};
-                transition: background-color 0.2s;
+                padding: 8px; margin: 5px 0; border: 1px solid #ddd; border-radius: 4px; cursor: pointer;
+                background: ${key === this.activeConversation ? '#e6f7ff' : 'white'}; transition: background-color 0.2s;
             `;
             conversationElement.innerHTML = `
                 <strong>${conversation.displayName}</strong>
-                <span style="float: right; color: #666; font-size: 12px;">
-                    ${conversation.messages.length} messages
-                </span>
+                <span style="float: right; color: #666; font-size: 12px;">${conversation.messages.length} messages</span>
             `;
             conversationElement.onclick = () => this.showConversation(key);
             this.publicKeysList.appendChild(conversationElement);
         });
 
-        // Add refresh button
         const refreshButton = document.createElement('button');
-        refreshButton.textContent = '🔄 Refresh All Messages';
-        refreshButton.style.cssText = `
-            margin-top: 10px;
-            padding: 5px 10px;
-            background: #28a745;
-            color: white;
-            border: none;
-            border-radius: 4px;
-            cursor: pointer;
-        `;
+        refreshButton.textContent = '🔄 Refresh Messages';
+        refreshButton.style.cssText = 'margin-top: 10px; padding: 5px 10px; background: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer;';
         refreshButton.onclick = () => this.requestAllMessages();
         this.publicKeysList.appendChild(refreshButton);
     }
@@ -363,7 +425,6 @@ class WebSocketClient {
         this.displayConversation(conversationKey);
         this.updateConversationList();
 
-        // Update receiver input for private conversations
         if (conversationKey !== 'broadcast') {
             const [user1, user2] = conversationKey.split('-').map(Number);
             const otherUserId = user1 === this.userId ? user2 : user1;
@@ -373,32 +434,22 @@ class WebSocketClient {
         }
     }
 
-    // NEW: Request all messages on demand
     requestAllMessages() {
-        if (!this.isConnected || !this.stompClient) {
-            this.showError('Not connected');
+        if (!this.isConnected || !this.stompClient || !this.userId) {
+            this.showError('Not connected or not logged in');
             return;
         }
 
-        if (!this.userId) {
-            this.showError('Please login first');
-            return;
-        }
-
-        console.log('Requesting all messages for user:', this.userId);
-
-        // Subscribe to all messages response
-        this.stompClient.subscribe(`/topic/allMessages/${this.userId}`, (message) => {
+        this.stompClient.subscribe(`/topic/allMessages/${this.userId}`, async (message) => {
             const history = JSON.parse(message.body);
-            console.log('Received all messages:', history.messages.length);
-            this.processAllMessages(history.messages);
+            const decryptedMessages = await this.decryptMessages(history.messages);
+            this.processAllMessages(decryptedMessages);
         });
 
-        // Send get all messages request
         this.stompClient.send('/app/getAllMessages', {}, JSON.stringify({ userId: this.userId }));
     }
 
-    requestPublicKey() {
+    async requestPublicKey() {
         if (!this.isConnected || !this.stompClient) {
             this.showError('Not connected');
             return;
@@ -410,18 +461,17 @@ class WebSocketClient {
             return;
         }
 
-        // Subscribe to public key response
         this.stompClient.subscribe(`/topic/publicKey/${targetUserId}`, (message) => {
             const response = JSON.parse(message.body);
             this.publicKeys.set(response.userId, response.publicKey);
             this.updatePublicKeysList();
+            this.showSuccess(`Got public key for User ${response.userId}`);
         });
 
-        // Send public key request
         this.stompClient.send('/app/getPublicKey', {}, JSON.stringify({ userId: parseInt(targetUserId) }));
     }
 
-    sendMessage() {
+    async sendMessage() {
         if (!this.isConnected || !this.stompClient) {
             this.showError('Not connected');
             return;
@@ -440,24 +490,46 @@ class WebSocketClient {
             return;
         }
 
-        const messageObj = {
-            senderId: this.userId,
-            receiverId: parseInt(receiverId),
-            content: message,
-            timestamp: Date.now()
-        };
+        try {
+            const numericReceiverId = parseInt(receiverId);
+            let finalContent = message;
 
-        this.stompClient.send('/app/message', {}, JSON.stringify(messageObj));
+            if (this.publicKeys.has(numericReceiverId)) {
+                const recipientPublicKey = this.publicKeys.get(numericReceiverId);
+                finalContent = await this.encryptMessage(message, recipientPublicKey);
+                this.showSuccess('🔒 Message encrypted and sent!');
+            } else {
+                this.showError('No public key for recipient. Getting public key...');
+                await this.requestPublicKey();
+                return;
+            }
 
-        // Add message to local conversation immediately for instant feedback
-        const conversationKey = this.getConversationKey(this.userId, parseInt(receiverId));
-        if (this.conversations.has(conversationKey)) {
-            const conversation = this.conversations.get(conversationKey);
-            conversation.messages.push(messageObj);
-            this.displayConversation(conversationKey);
+            const messageObj = {
+                senderId: this.userId,
+                receiverId: numericReceiverId,
+                content: finalContent,
+                timestamp: Date.now()
+            };
+
+            this.stompClient.send('/app/message', {}, JSON.stringify(messageObj));
+
+            const conversationKey = this.getConversationKey(this.userId, numericReceiverId);
+            if (this.conversations.has(conversationKey)) {
+                const conversation = this.conversations.get(conversationKey);
+                conversation.messages.push({
+                    senderId: this.userId,
+                    receiverId: numericReceiverId,
+                    content: message,
+                    timestamp: Date.now()
+                });
+                this.displayConversation(conversationKey);
+            }
+
+            this.messageInput.value = '';
+
+        } catch (error) {
+            this.showError('Failed to send message: ' + error.message);
         }
-
-        this.messageInput.value = '';
     }
 
     sendBroadcast() {
@@ -467,7 +539,6 @@ class WebSocketClient {
         }
 
         const message = this.messageInput.value.trim();
-
         if (!message) {
             this.showError('Please enter a message');
             return;
@@ -482,7 +553,6 @@ class WebSocketClient {
 
         this.stompClient.send('/app/message', {}, JSON.stringify(messageObj));
 
-        // Add message to broadcast conversation immediately for instant feedback
         const broadcastConversation = this.conversations.get('broadcast');
         broadcastConversation.messages.push(messageObj);
         this.displayConversation('broadcast');
@@ -495,10 +565,6 @@ class WebSocketClient {
         this.connectionSection.className = this.isConnected ? 'section connected' : 'section disconnected';
         this.connectBtn.disabled = this.isConnected;
         this.disconnectBtn.disabled = !this.isConnected;
-
-        if (this.isConnected) {
-            this.loginBtn.disabled = false;
-        }
     }
 
     updateUserInfo() {
@@ -513,18 +579,18 @@ class WebSocketClient {
             if (!keysElement) {
                 keysElement = document.createElement('div');
                 keysElement.className = 'public-keys-container';
-                keysElement.innerHTML = '<h4>Public Keys</h4>';
+                keysElement.innerHTML = '<h4>Public Keys 🔑</h4>';
                 this.publicKeysList.appendChild(keysElement);
             }
 
-            // Update public keys
-            keysElement.innerHTML = '<h4>Public Keys</h4>';
+            keysElement.innerHTML = '<h4>Public Keys 🔑</h4>';
             this.publicKeys.forEach((key, userId) => {
                 const keyElement = document.createElement('div');
                 keyElement.style.cssText = 'margin: 5px 0; padding: 5px; background: #f8f9fa; border-radius: 3px;';
                 keyElement.innerHTML = `
                     <strong>User ${userId}:</strong> 
                     <span class="public-key">${key.substring(0, 50)}...</span>
+                    ${userId === this.userId ? ' (You)' : ''}
                 `;
                 keysElement.appendChild(keyElement);
             });
@@ -558,11 +624,25 @@ class WebSocketClient {
     showError(message) {
         this.errorMessage.textContent = message;
         this.errorSection.style.display = 'block';
+        this.errorSection.style.background = '#ffebee';
+        this.errorSection.style.color = '#f44336';
+        setTimeout(() => this.hideError(), 5000);
+    }
 
-        // Auto-hide error after 5 seconds
-        setTimeout(() => {
-            this.hideError();
-        }, 5000);
+    showSuccess(message) {
+        this.errorMessage.textContent = message;
+        this.errorSection.style.display = 'block';
+        this.errorSection.style.background = '#e8f5e8';
+        this.errorSection.style.color = '#2e7d32';
+        setTimeout(() => this.hideError(), 3000);
+    }
+
+    showInfo(message) {
+        this.errorMessage.textContent = message;
+        this.errorSection.style.display = 'block';
+        this.errorSection.style.background = '#e3f2fd';
+        this.errorSection.style.color = '#1565c0';
+        setTimeout(() => this.hideError(), 3000);
     }
 
     hideError() {
@@ -570,35 +650,12 @@ class WebSocketClient {
     }
 }
 
-// Global instance
 let client = new WebSocketClient();
 
-// Global functions for HTML buttons
-function connect() {
-    client.connect();
-}
-
-function disconnect() {
-    client.disconnect();
-}
-
-function handleLogin() {
-    client.handleLogin();
-}
-
-function requestPublicKey() {
-    client.requestPublicKey();
-}
-
-function sendMessage() {
-    client.sendMessage();
-}
-
-function sendBroadcast() {
-    client.sendBroadcast();
-}
-
-// Global function to refresh all messages
-function refreshAllMessages() {
-    client.requestAllMessages();
-}
+function connect() { client.connect(); }
+function disconnect() { client.disconnect(); }
+function handleLogin() { client.handleLogin(); }
+function requestPublicKey() { client.requestPublicKey(); }
+function sendMessage() { client.sendMessage(); }
+function sendBroadcast() { client.sendBroadcast(); }
+function refreshAllMessages() { client.requestAllMessages(); }
