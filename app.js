@@ -149,7 +149,7 @@ class WebSocketClient {
 
     connect() {
         try {
-            const socket = new SockJS('https://wowo0kckgkwwscwwggcc4ogo.wrss-wita.pl');
+            const socket = new SockJS('https://wowo0kckgkwwscwwggcc4ogo.wrss-wita.pl/ws');
             this.stompClient = Stomp.over(socket);
             this.stompClient.debug = null;
 
